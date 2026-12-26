@@ -2528,7 +2528,9 @@ fn parse_object_attribute(partial_line: Chars) -> Result<(String, ObjectAttribut
                 Ok(ObjectAttribute::Net(Net::Connected(names)))
             }
         }
-        (".P", args, len) if len <= 3 => Ok(ObjectAttribute::Pin(Pin {
+        // Reference descriptor and pin number are mandatory; anything shorter falls
+        // through to a user-defined attribute instead of indexing past the arguments.
+        (".P", args, len) if (2..=3).contains(&len) => Ok(ObjectAttribute::Pin(Pin {
             refdes: args[0].to_string(),
             name: args[1].to_string(),
             function: args.get(2).map(ToString::to_string),
