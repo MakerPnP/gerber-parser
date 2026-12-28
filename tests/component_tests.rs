@@ -4406,3 +4406,119 @@ M02*";
         expected
     );
 }
+
+/// A stray `%` in a comment (e.g. `G04 %MIB1*% *`, out of spec but seen in the wild) must not
+/// open an extended span that swallows the next line's `%`. Otherwise the `%` parity flips and
+/// every later extended command fails. Only the junk after each comment should error.
+#[test]
+fn stray_percent_in_comment_only_errors_its_own_line() {
+    logging_init();
+    let input = "%FSLAX46Y46*%
+G04 %MIB1*% *
+G04 %IR180*% *
+
+%MOMM*%
+%ADD10C,0.1*%
+M02*";
+    let doc = parse(gerber_to_reader(input)).unwrap();
+
+    let errors: Vec<_> = doc
+        .errors()
+        .into_iter()
+        .map(|e| e.context.as_ref().unwrap())
+        .map(|ctx| (ctx.line, ctx.offset, ctx.token.as_str()))
+        .collect();
+    assert_eq!(errors, [(2, 11, "% *"), (3, 12, "% *")]);
+
+    let commands: Vec<_> = doc.commands.into_iter().filter(Result::is_ok).collect();
+    let expected: Vec<Command> = vec![
+        ExtendedCode::CoordinateFormat(CoordinateFormat::new(
+            ZeroOmission::Leading,
+            CoordinateMode::Absolute,
+            4,
+            6,
+        ))
+        .into(),
+        GCode::Comment(CommentContent::String("%MIB1".into())).into(),
+        GCode::Comment(CommentContent::String("%IR180".into())).into(),
+        ExtendedCode::Unit(Unit::Millimeters).into(),
+        ExtendedCode::ApertureDefinition(ApertureDefinition {
+            code: 10,
+            aperture: Aperture::Circle(Circle {
+                diameter: 0.1,
+                hole_diameter: None,
+            }),
+        })
+        .into(),
+        MCode::EndOfFile.into(),
+    ];
+    assert_eq_commands!(
+        commands,
+        expected
+            .into_iter()
+            .map(Ok)
+            .collect::<Vec<Result<Command, GerberParserErrorWithContext>>>()
+    );
+}
+
+/// An unterminated `%` at the end of the file only errors its own line; the lines after it
+/// are tokenized again.
+#[test]
+fn unterminated_extended_span_resumes_on_next_line() {
+    logging_init();
+    let input = "%MOMM
+G04 next*
+M02*";
+    let doc = parse(gerber_to_reader(input)).unwrap();
+    let mut commands = doc.commands.into_iter();
+    let error = commands.next().unwrap().unwrap_err();
+    assert_eq!(error.context.unwrap().token, "%MOMM");
+    assert_eq_commands!(
+        commands.collect::<Vec<_>>(),
+        vec![
+            Ok(GCode::Comment(CommentContent::String("next".into())).into()),
+            Ok(MCode::EndOfFile.into()),
+        ]
+    );
+}
+
+/// The macro comment primitive is a single line (gerber spec 4.5.1.2). Line-based files often
+/// omit its `*`, so a newline must end it instead of swallowing the next primitive.
+#[test]
+fn macro_comment_without_terminator_ends_at_newline() {
+    logging_init();
+    let input = "%AMFONT*
+0 Stem
+20,1,$1,0,-2,0,8,$2*
+0 Dot
+0 second comment*
+1,1,$1,0,0*
+%
+M02*";
+    let doc = parse(gerber_to_reader(input)).unwrap();
+    let Ok(Command::ExtendedCode(ExtendedCode::ApertureMacro(macro_def))) = &doc.commands[0] else {
+        panic!("expected macro, got {:?}", doc.commands[0]);
+    };
+    assert_eq!(
+        macro_def.content,
+        vec![
+            MacroContent::Comment("Stem".into()),
+            MacroContent::VectorLine(VectorLinePrimitive {
+                exposure: MacroBoolean::Value(true),
+                width: MacroDecimal::Variable(1),
+                start: (MacroDecimal::Value(0.0), MacroDecimal::Value(-2.0)),
+                end: (MacroDecimal::Value(0.0), MacroDecimal::Value(8.0)),
+                angle: MacroDecimal::Variable(2),
+            }),
+            MacroContent::Comment("Dot".into()),
+            MacroContent::Comment("second comment".into()),
+            MacroContent::Circle(CirclePrimitive {
+                exposure: MacroBoolean::Value(true),
+                diameter: MacroDecimal::Variable(1),
+                center: (MacroDecimal::Value(0.0), MacroDecimal::Value(0.0)),
+                angle: None,
+            }),
+        ]
+    );
+    assert!(doc.commands.iter().all(Result::is_ok));
+}

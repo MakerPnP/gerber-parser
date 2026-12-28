@@ -114,9 +114,21 @@ impl<T: Read> ParserContext<T> {
     // isolating each physical line so stray junk errors on its own rather than merging
     // into the next command. Whitespace inside a block is kept (attribute/comment text may
     // contain spaces) but trimmed.
+    //
+    // Line-based files are out of spec in two common ways, both decided at a newline:
+    // - A stray `%`, e.g. in `G04 %MIB1*% *`, would open a bogus span that swallows the
+    //   next line's `%` and flips the `%` parity for the rest of the file. So a span only
+    //   continues past its first line if that line looks like `%X...*` (gerber spec 3.3);
+    //   otherwise the newline ends it and it errors on its own.
+    // - A macro comment primitive (`0 text`, a "single-line text string", gerber spec
+    //   4.5.1.2) without its `*` would swallow the primitive on the next line, so the
+    //   newline terminates it.
     pub fn next(&mut self) -> Option<Result<(String, SourcePos), ContentError>> {
         let mut buf: Vec<u8> = Vec::new();
         let mut in_extended = false;
+        let mut first_line = true;
+        // Start of the current `*`-terminated word within an extended span.
+        let mut word_start = 0;
         let mut block_start: Option<SourcePos> = None;
         // Skip whitespace that leads a block (or follows a newline within one).
         let mut skip_ws = true;
@@ -141,15 +153,25 @@ impl<T: Read> ParserContext<T> {
             if byte == b'\n' {
                 self.current.line += 1;
                 self.current.offset = 0; // next byte is column 1
-                                         // Trim trailing whitespace and skip whatever leads the next line.
-                while buf.last().is_some_and(u8::is_ascii_whitespace) {
-                    buf.pop();
-                }
+                trim_end(&mut buf);
                 skip_ws = true;
-                // Inside a `%...%` span newlines are insignificant; elsewhere a newline
-                // ends the block, isolating each physical line (junk included).
-                if !in_extended && !buf.is_empty() {
-                    break;
+                if !in_extended {
+                    if buf.is_empty() {
+                        continue;
+                    }
+                    break; // a newline ends a normal block, junk included
+                }
+                if first_line {
+                    first_line = false;
+                    let well_formed =
+                        buf.get(1).is_some_and(u8::is_ascii_uppercase) && buf.last() == Some(&b'*');
+                    if !well_formed {
+                        break; // stray `%`: end the bogus span at this line
+                    }
+                }
+                if buf[word_start..].trim_ascii_start().starts_with(b"0 ") {
+                    buf.push(b'*'); // unterminated macro comment primitive
+                    word_start = buf.len();
                 }
                 continue;
             }
@@ -171,10 +193,15 @@ impl<T: Read> ParserContext<T> {
                 b'%' if buf.is_empty() => {
                     in_extended = true;
                     buf.push(byte); // start of extended `%...%` block
+                    word_start = buf.len();
                 }
                 b'*' if !in_extended => {
                     buf.push(byte);
                     break; // end-of-block for a normal command
+                }
+                b'*' => {
+                    buf.push(byte);
+                    word_start = buf.len();
                 }
                 _ => buf.push(byte),
             }
@@ -182,9 +209,7 @@ impl<T: Read> ParserContext<T> {
 
         // Leading whitespace was already skipped; only a block ended by EOF (rather than a
         // delimiter) can still carry trailing whitespace, so trim that here.
-        while buf.last().is_some_and(u8::is_ascii_whitespace) {
-            buf.pop();
-        }
+        trim_end(&mut buf);
         if buf.is_empty() {
             return None; // nothing left but trailing whitespace / EOF
         }
@@ -217,6 +242,10 @@ impl<T: Read> ParserContext<T> {
             _ => return,
         };
     }
+}
+
+fn trim_end(buf: &mut Vec<u8>) {
+    buf.truncate(buf.trim_ascii_end().len());
 }
 
 /// Parse a gerber string (in BufReader) to a GerberDoc
@@ -486,7 +515,7 @@ fn parse_line<T: Read>(
                             }
                         }
                         // AM
-                        'M' => match parse_aperture_macro_definition(line, parser_context) {
+                        'M' => match parse_aperture_macro_definition(line) {
                             Ok(macro_def) => Ok(Command::ExtendedCode(
                                 ExtendedCode::ApertureMacro(macro_def),
                             )),
@@ -991,24 +1020,14 @@ fn parse_image_name(line: &str, gerber_doc: &GerberDoc) -> Result<String, Conten
 /// arithmetic expression."
 ///
 /// Safety: the method should only be called if the line starts with %AM
-fn parse_aperture_macro_definition<T: Read>(
-    first_line: &str,
-    parser_context: &mut ParserContext<T>,
-) -> Result<ApertureMacro, ContentError> {
-    let mut macro_content: String = String::from(first_line);
-    while !macro_content.ends_with("*%") {
-        let Some(line_result) = parser_context.next() else {
-            break;
-        };
-        let (block, _) = line_result?;
-        macro_content.push_str(block.trim());
-    }
-
+fn parse_aperture_macro_definition(macro_content: &str) -> Result<ApertureMacro, ContentError> {
     // Extract the macro name from the AM command
     let re_macro = Regex::new(r"%AM(?P<name>[^*%]*)\*(?P<remainder>.*)\*%").unwrap();
     let captures = re_macro
-        .captures(&macro_content)
-        .ok_or(ContentError::InvalidMacroDefinition(macro_content.clone()))?;
+        .captures(macro_content)
+        .ok_or(ContentError::InvalidMacroDefinition(
+            macro_content.to_string(),
+        ))?;
 
     let macro_name = captures
         .name("name")
@@ -1028,8 +1047,7 @@ fn parse_aperture_macro_definition<T: Read>(
     log::trace!("macro chunks: {:?}", chunks);
 
     for chunk in chunks {
-        // A block may span several physical lines; the tokenizer drops newlines but
-        // keeps the surrounding indentation, so trim each primitive before matching.
+        // Whitespace between words on one line is kept by the tokenizer, so trim.
         let chunk = chunk.trim();
         if let Some(stripped) = chunk.strip_prefix("0 ") {
             // Handle the special-case comment primitive
