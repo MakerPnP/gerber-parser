@@ -911,6 +911,110 @@ fn DO3_flash_command() {
     )
 }
 
+/// The `0` in `D01` is optional when interpolating, i.e. `D1` is the same as `D01`.
+/// `D1` is still used, e.g. by DipTrace.
+#[test]
+fn interpolation_with_optional_zero_in_d_code() {
+    // given
+    logging_init();
+
+    let reader = gerber_to_reader(
+        "
+    %FSLAX23Y23*%
+    %MOMM*%
+
+    X4000Y-5000D01*
+    X4000Y-5000D1*
+    X4000Y-5000I200J-300D01*
+    X4000Y-5000I200J-300D1*
+
+    M02*
+    ",
+    );
+
+    let fs = CoordinateFormat::new(ZeroOmission::Leading, CoordinateMode::Absolute, 2, 3);
+
+    // when
+    parse_and_filter!(reader, commands, filtered_commands, |cmd| matches!(
+        cmd,
+        Ok(Command::FunctionCode(FunctionCode::DCode(_))) | Err(_)
+    ));
+
+    // then
+    let linear = || {
+        Ok(Command::FunctionCode(FunctionCode::DCode(
+            DCode::Operation(Operation::Interpolate(
+                coordinates_from_gerber(4000, -5000, fs).unwrap(),
+                None,
+            )),
+        )))
+    };
+    let circular = || {
+        Ok(Command::FunctionCode(FunctionCode::DCode(
+            DCode::Operation(Operation::Interpolate(
+                coordinates_from_gerber(4000, -5000, fs).unwrap(),
+                partial_coordinates_offset_from_gerber(Some(200), Some(-300), fs).unwrap(),
+            )),
+        )))
+    };
+
+    assert_eq_commands!(
+        filtered_commands,
+        vec![linear(), linear(), circular(), circular()]
+    );
+}
+
+/// The `0` in `D02` and `D03` is optional when moving and flashing, i.e. `D2` is the same as `D02`
+/// and `D3` is the same as `D03`. See `interpolation_with_optional_zero_in_d_code`.
+#[test]
+fn move_and_flash_with_optional_zero_in_d_code() {
+    // given
+    logging_init();
+
+    let reader = gerber_to_reader(
+        "
+    %FSLAX23Y23*%
+    %MOMM*%
+
+    X4000Y-5000D02*
+    X4000Y-5000D2*
+    X4000Y-5000D03*
+    X4000Y-5000D3*
+
+    M02*
+    ",
+    );
+
+    let fs = CoordinateFormat::new(ZeroOmission::Leading, CoordinateMode::Absolute, 2, 3);
+
+    // when
+    parse_and_filter!(reader, commands, filtered_commands, |cmd| matches!(
+        cmd,
+        Ok(Command::FunctionCode(FunctionCode::DCode(_))) | Err(_)
+    ));
+
+    // then
+    let move_to = || {
+        Ok(Command::FunctionCode(FunctionCode::DCode(
+            DCode::Operation(Operation::Move(
+                coordinates_from_gerber(4000, -5000, fs).unwrap(),
+            )),
+        )))
+    };
+    let flash = || {
+        Ok(Command::FunctionCode(FunctionCode::DCode(
+            DCode::Operation(Operation::Flash(
+                coordinates_from_gerber(4000, -5000, fs).unwrap(),
+            )),
+        )))
+    };
+
+    assert_eq_commands!(
+        filtered_commands,
+        vec![move_to(), move_to(), flash(), flash()]
+    );
+}
+
 /// Gerber spec allows for omitted coordinates. This means that 'X100D03*' and 'Y100D03*' are
 /// valid statements.
 #[test]
