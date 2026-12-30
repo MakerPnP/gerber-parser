@@ -864,6 +864,140 @@ fn DO2_move_to_command() {
     )
 }
 
+/// Coordinates may have an explicit `+` sign, and X and Y may both be omitted for an arc, e.g. a
+/// full circle. See https://github.com/MakerPnP/gerber-parser/issues/34
+#[test]
+fn repro_plus_coords_and_ij_arc() {
+    // given
+    logging_init();
+
+    let reader = gerber_to_reader(
+        "%FSLAX24Y24*%
+%MOMM*%
+%ADD10C,1.0*%
+D10*
+X+100Y+200D02*
+X+300Y+400D01*
+G02*
+I1000J0D01*
+M02*
+",
+    );
+
+    let fs = CoordinateFormat::new(ZeroOmission::Leading, CoordinateMode::Absolute, 2, 4);
+
+    // when
+    parse_and_filter!(reader, commands, filtered_commands, |cmd| matches!(
+        cmd,
+        Ok(Command::FunctionCode(FunctionCode::DCode(
+            DCode::Operation(_)
+        ))) | Err(_)
+    ));
+
+    // then
+    assert_eq_commands!(
+        filtered_commands,
+        vec![
+            // X+100Y+200D02*
+            Ok(Command::FunctionCode(FunctionCode::DCode(
+                DCode::Operation(Operation::Move(
+                    coordinates_from_gerber(100, 200, fs).unwrap()
+                ))
+            ))),
+            // X+300Y+400D01*
+            Ok(Command::FunctionCode(FunctionCode::DCode(
+                DCode::Operation(Operation::Interpolate(
+                    coordinates_from_gerber(300, 400, fs).unwrap(),
+                    None,
+                ))
+            ))),
+            // I1000J0D01*
+            Ok(Command::FunctionCode(FunctionCode::DCode(
+                DCode::Operation(Operation::Interpolate(
+                    None,
+                    partial_coordinates_offset_from_gerber(Some(1000), Some(0), fs).unwrap(),
+                ))
+            ))),
+        ]
+    );
+}
+
+/// The sign isn't a digit, so an explicit `+` must not change how omitted trailing zeros are padded.
+#[test]
+fn explicit_plus_sign_with_trailing_zero_omission() {
+    // given
+    logging_init();
+
+    let reader = gerber_to_reader(
+        "
+    %FSTAX24Y24*%
+    %MOMM*%
+
+    X01Y02D02*
+    X+01Y+02D02*
+    X-01Y-02D02*
+
+    M02*
+    ",
+    );
+
+    let fs = CoordinateFormat::new(ZeroOmission::Trailing, CoordinateMode::Absolute, 2, 4);
+
+    // when
+    parse_and_filter!(reader, commands, filtered_commands, |cmd| matches!(
+        cmd,
+        Ok(Command::FunctionCode(FunctionCode::DCode(_))) | Err(_)
+    ));
+
+    // then
+    let move_to = |x, y| {
+        Ok(Command::FunctionCode(FunctionCode::DCode(
+            DCode::Operation(Operation::Move(coordinates_from_gerber(x, y, fs).unwrap())),
+        )))
+    };
+
+    assert_eq_commands!(
+        filtered_commands,
+        vec![
+            move_to(10000, 20000),
+            move_to(10000, 20000),
+            move_to(-10000, -20000),
+        ]
+    );
+}
+
+/// Coordinates are integers (gerber spec 4.2.2), so a decimal point is an error. It must not be
+/// parsed as a move to X=5, Y=2 by ignoring the `X1.` prefix.
+#[test]
+fn decimal_point_in_coordinate_is_an_error() {
+    // given
+    logging_init();
+
+    let reader = gerber_to_reader(
+        "
+    %FSLAX24Y24*%
+    %MOMM*%
+
+    X1.5Y2D02*
+
+    M02*
+    ",
+    );
+
+    // when
+    parse_and_filter!(reader, commands, filtered_commands, |cmd| matches!(
+        cmd,
+        Ok(Command::FunctionCode(FunctionCode::DCode(_))) | Err(_)
+    ));
+
+    // then
+    assert_eq!(filtered_commands.len(), 1);
+    let error = filtered_commands[0]
+        .as_ref()
+        .expect_err("a decimal point in a coordinate should be an error");
+    assert_eq!(error.context.as_ref().unwrap().token, "X1.5Y2D02*");
+}
+
 /// Test the D03* statements
 #[test]
 #[allow(non_snake_case)]
@@ -1209,6 +1343,31 @@ fn test_load_scaling_zero() {
             }),
         } if parameter.eq("0") && *number == 2 && content.eq("%LS0*%")
     ));
+}
+
+/// Digits before the decimal point are optional (gerber spec 3.4), so `.5` is the same as `0.5`.
+#[test]
+fn decimals_without_leading_digits() {
+    logging_init();
+
+    for (short, full) in [
+        ("%LR-.5*%", "%LR-0.5*%"),
+        ("%LS.5*%", "%LS0.5*%"),
+        ("%OFA.5B-.5*%", "%OFA0.5B-0.5*%"),
+        ("%SFA.5B.5*%", "%SFA0.5B0.5*%"),
+        ("%SRX2Y3I.5J+.5*%", "%SRX2Y3I0.5J0.5*%"),
+        ("%AMA*1,1,.5,0,-.5*%", "%AMA*1,1,0.5,0,-0.5*%"),
+    ] {
+        let short_commands = parse(gerber_to_reader(&format!("{}M02*", short)))
+            .unwrap()
+            .commands;
+        let full_commands = parse(gerber_to_reader(&format!("{}M02*", full)))
+            .unwrap()
+            .commands;
+
+        assert!(short_commands[0].is_ok(), "{}: {:?}", short, short_commands);
+        assert_eq_commands!(short_commands, full_commands);
+    }
 }
 
 /// Test Step and Repeat command (%SR*%), including negative I/J offsets.

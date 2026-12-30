@@ -27,6 +27,36 @@ use std::iter::FromIterator;
 use std::str::Chars;
 use std::sync::LazyLock;
 
+/// The token regular expressions from the gerber spec, 2024.05, page 43, using the same names.
+///
+/// Groups are non-capturing, unlike in the spec, so that a token can be used in another regular
+/// expression without changing the numbering of its captures.
+#[allow(dead_code)] // the spec's tokens are all defined, even when they're not used yet.
+mod spec_tokens {
+    pub const UNSIGNED_INTEGER: &str = r"[0-9]+";
+    pub const POSITIVE_INTEGER: &str = r"[0-9]*[1-9][0-9]*";
+    pub const INTEGER: &str = r"[+-]?[0-9]+";
+    pub const UNSIGNED_DECIMAL: &str = r"(?:(?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))";
+    pub const DECIMAL: &str = r"[+-]?(?:(?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))";
+    pub const APERTURE_IDENTIFIER: &str = r"D[0]*[1-9][0-9]+";
+    pub const NAME: &str = r"[._a-zA-Z$][._a-zA-Z0-9]*";
+    /// Cannot start with a dot
+    pub const USER_NAME: &str = r"[_a-zA-Z$][._a-zA-Z0-9]*";
+    /// All characters except `*` and `%`
+    pub const STRING: &str = r"[^%*]*";
+    /// All characters except `*`, `%` and `,`
+    pub const FIELD: &str = r"[^%*,]*";
+}
+use spec_tokens::{DECIMAL, INTEGER, UNSIGNED_DECIMAL, UNSIGNED_INTEGER};
+
+/// Build a regular expression which uses `spec_tokens`.
+///
+/// `lazy_regex!` only accepts literals, so these can't be checked at compile time, instead they're
+/// checked by the `regular_expressions_are_valid` test.
+fn build_regex(pattern: String) -> Regex {
+    Regex::new(&pattern).expect("regular expression should be valid")
+}
+
 // naively define some regex terms
 // FUTURE investigate which ones can be done without regex for better performance.
 // FUTURE using named captures in all regular expressions would be nice, this would enable the use of string
@@ -38,37 +68,67 @@ static RE_IMAGE_POLARITY: Lazy<Regex> = lazy_regex!(r"%IP(?P<polarity>POS|NEG)\*
 static RE_IMAGE_ROTATION: Lazy<Regex> = lazy_regex!(r"%IR(?P<rotation>0|90|180|270)\*%");
 static RE_IMAGE_MIRRORING: Lazy<Regex> = lazy_regex!(r"%MI(A(?P<a>0|1))?(B(?P<b>0|1))?\*%");
 static RE_IMAGE_OFFSET: Lazy<Regex> =
-    lazy_regex!(r"%OF(A(?P<a>[+-]?[0-9]+(?:\.[0-9]*)?))?(B(?P<b>[+-]?[0-9]+(?:\.[0-9]*)?))?\*%");
+    Lazy::new(|| build_regex(format!(r"%OF(A(?P<a>{DECIMAL}))?(B(?P<b>{DECIMAL}))?\*%")));
 static RE_IMAGE_SCALING: Lazy<Regex> =
-    lazy_regex!(r"%SF(A(?P<a>[+-]?[0-9]+(?:\.[0-9]*)?))?(B(?P<b>[+-]?[0-9]+(?:\.[0-9]*)?))?\*%");
+    Lazy::new(|| build_regex(format!(r"%SF(A(?P<a>{DECIMAL}))?(B(?P<b>{DECIMAL}))?\*%")));
 static RE_LOAD_MIRRORING: Lazy<Regex> = lazy_regex!(r"%LM(?P<mirroring>N|X|Y|XY)\*%");
 
 // Note: scaling cannot be negative, or 0.
-static RE_LOAD_SCALING: Lazy<Regex> = lazy_regex!(r"%LS(?P<value>[0-9]+(?:\.[0-9]*)?)\*%");
-static RE_LOAD_ROTATION: Lazy<Regex> = lazy_regex!(r"%LR(?P<value>[+-]?[0-9]+(?:\.[0-9]*)?)\*%");
+static RE_LOAD_SCALING: Lazy<Regex> =
+    Lazy::new(|| build_regex(format!(r"%LS(?P<value>{UNSIGNED_DECIMAL})\*%")));
+static RE_LOAD_ROTATION: Lazy<Regex> =
+    Lazy::new(|| build_regex(format!(r"%LR(?P<value>{DECIMAL})\*%")));
 static RE_FORMAT_SPEC: Lazy<Regex> = lazy_regex!(r"%FS[LT][AI]X(.*)Y(.*)\*%");
 
 /// https://regex101.com/r/YNnrmK/1
-static RE_APERTURE: Lazy<Regex> =
-    lazy_regex!(r"%ADD([0-9]+)([._$a-zA-Z][._$a-zA-Z0-9]{0,126})(?:,\s?(.*))?\*%");
-static RE_APERTURE_BLOCK: Lazy<Regex> = lazy_regex!(r"%AB(D(?P<code>[0-9]+))?\*%");
+///
+/// The template name isn't `spec_tokens::NAME`, since that doesn't allow a `$` after the first
+/// character, or limit the length.
+static RE_APERTURE: Lazy<Regex> = Lazy::new(|| {
+    build_regex(format!(
+        r"%ADD({UNSIGNED_INTEGER})([._$a-zA-Z][._$a-zA-Z0-9]{{0,126}})(?:,\s?(.*))?\*%"
+    ))
+});
+static RE_APERTURE_BLOCK: Lazy<Regex> =
+    Lazy::new(|| build_regex(format!(r"%AB(D(?P<code>{UNSIGNED_INTEGER}))?\*%")));
 // The `D(0)?1` suffix is optional to support the deprecated modal-D01 form
 // (gerber spec 8.3); the caller has already classified the line as interpolate.
-static RE_INTERPOLATION: Lazy<Regex> =
-    lazy_regex!(r"X?(-?[0-9]+)?Y?(-?[0-9]+)?I?(-?[0-9]+)?J?(-?[0-9]+)?(?:D(0)?1)?\*");
-static RE_MOVE_OR_FLASH: Lazy<Regex> = lazy_regex!(r"X?(-?[0-9]+)?Y?(-?[0-9]+)?D(0)?[2-3]*");
+//
+// This and `RE_MOVE_OR_FLASH` must match the whole command, otherwise coordinates which can't be
+// parsed are silently ignored.
+static RE_INTERPOLATION: Lazy<Regex> = Lazy::new(|| {
+    build_regex(format!(
+        r"^(?:X({INTEGER}))?(?:Y({INTEGER}))?(?:I({INTEGER}))?(?:J({INTEGER}))?(?:D(0)?1)?\*$"
+    ))
+});
+static RE_MOVE_OR_FLASH: Lazy<Regex> =
+    Lazy::new(|| build_regex(format!(r"^(?:X({INTEGER}))?(?:Y({INTEGER}))?D(0)?[23]\*?$")));
 static RE_IMAGE_NAME: Lazy<Regex> = lazy_regex!(r"%IN(.*)\*%");
-static RE_STEP_REPEAT: Lazy<Regex> =
-    lazy_regex!(r"%SRX([0-9]+)Y([0-9]+)I(-?\d+\.?\d*)J(-?\d+\.?\d*)\*%");
-static RE_MACRO_UNSIGNED_INTEGER: Lazy<Regex> =
-    lazy_regex!(r"^(?:(?P<value>[0-9]+)|(?P<variable>\$[0-9]+)|(?P<expression>.*))$");
-static RE_MACRO_BOOLEAN: Lazy<Regex> =
-    lazy_regex!(r"^(?:(?P<value>0|1$)|(?P<variable>\$[0-9]+)|(?P<expression>.*))$");
-static RE_MACRO_DECIMAL: Lazy<Regex> = lazy_regex!(
-    r"^(?:(?P<value>[+-]?[0-9]+(?:\.[0-9]*)?)|(?P<variable>\$[0-9]+)|(?P<expression>.+))$"
-);
-static RE_MACRO_VARIABLE: Lazy<Regex> =
-    lazy_regex!(r"\$(?P<number>\d+)\s*=\s*(?P<expression>[^*]+)\s*");
+static RE_STEP_REPEAT: Lazy<Regex> = Lazy::new(|| {
+    build_regex(format!(
+        r"%SRX({UNSIGNED_INTEGER})Y({UNSIGNED_INTEGER})I({DECIMAL})J({DECIMAL})\*%"
+    ))
+});
+static RE_MACRO_UNSIGNED_INTEGER: Lazy<Regex> = Lazy::new(|| {
+    build_regex(format!(
+        r"^(?:(?P<value>{UNSIGNED_INTEGER})|(?P<variable>\${UNSIGNED_INTEGER})|(?P<expression>.*))$"
+    ))
+});
+static RE_MACRO_BOOLEAN: Lazy<Regex> = Lazy::new(|| {
+    build_regex(format!(
+        r"^(?:(?P<value>0|1$)|(?P<variable>\${UNSIGNED_INTEGER})|(?P<expression>.*))$"
+    ))
+});
+static RE_MACRO_DECIMAL: Lazy<Regex> = Lazy::new(|| {
+    build_regex(format!(
+        r"^(?:(?P<value>{DECIMAL})|(?P<variable>\${UNSIGNED_INTEGER})|(?P<expression>.+))$"
+    ))
+});
+static RE_MACRO_VARIABLE: Lazy<Regex> = Lazy::new(|| {
+    build_regex(format!(
+        r"\$(?P<number>{UNSIGNED_INTEGER})\s*=\s*(?P<expression>[^*]+)\s*"
+    ))
+});
 
 // Implicit operation code for the deprecated "Coordinate Data without Operation Code" form
 // (gerber spec 8.3). Set to `Interpolate` by D01; reset to `Undefined` by D02/D03/aperture select.
@@ -608,7 +668,8 @@ fn parse_line<T: Read>(
                 },
             ])
         }
-        'X' | 'Y' => Ok(vec![parse_interpolate_move_or_flash(
+        // X and Y may both be omitted, e.g. for a full circle: `I1000J0D01*`
+        'X' | 'Y' | 'I' | 'J' => Ok(vec![parse_interpolate_move_or_flash(
             line,
             gerber_doc,
             parser_context.modal_operation,
@@ -1857,7 +1918,11 @@ fn format_coordinate_number(coord: &str, fs: &CoordinateFormat) -> Result<i64, C
     Ok(match fs.zero_omission {
         ZeroOmission::Leading => parse_coord::<i64>(coord)?,
         ZeroOmission::Trailing => {
-            let len = if coord.starts_with("-") { len + 1 } else { len };
+            let len = if coord.starts_with(['+', '-']) {
+                len + 1
+            } else {
+                len
+            };
             let formated = format!("{:0<width$}", coord, width = len as usize);
             parse_coord::<i64>(formated.as_str())?
         }
@@ -2789,6 +2854,103 @@ fn trim_attr_line(mut partial_line: Chars) -> Result<Chars, ContentError> {
         }),
     }
 }
+
+#[cfg(test)]
+mod regex_tests {
+    use super::*;
+
+    /// Regular expressions built using `build_regex` aren't checked at compile time.
+    #[test]
+    fn regular_expressions_are_valid() {
+        for regex in [
+            &RE_UNITS,
+            &RE_COMMENT,
+            &RE_AXIS_SELECT,
+            &RE_IMAGE_POLARITY,
+            &RE_IMAGE_ROTATION,
+            &RE_IMAGE_MIRRORING,
+            &RE_IMAGE_OFFSET,
+            &RE_IMAGE_SCALING,
+            &RE_LOAD_MIRRORING,
+            &RE_LOAD_SCALING,
+            &RE_LOAD_ROTATION,
+            &RE_FORMAT_SPEC,
+            &RE_APERTURE,
+            &RE_APERTURE_BLOCK,
+            &RE_INTERPOLATION,
+            &RE_MOVE_OR_FLASH,
+            &RE_IMAGE_NAME,
+            &RE_STEP_REPEAT,
+            &RE_MACRO_UNSIGNED_INTEGER,
+            &RE_MACRO_BOOLEAN,
+            &RE_MACRO_DECIMAL,
+            &RE_MACRO_VARIABLE,
+        ] {
+            // evaluates the `Lazy`, which panics if the regular expression is invalid.
+            Lazy::force(regex);
+        }
+    }
+
+    #[test]
+    fn spec_tokens_match_as_per_the_spec() {
+        use spec_tokens::*;
+
+        for (token, valid, invalid) in [
+            (
+                UNSIGNED_INTEGER,
+                vec!["0", "16"],
+                vec!["", "+1", "-1", "1.0"],
+            ),
+            (
+                POSITIVE_INTEGER,
+                vec!["1", "010"],
+                vec!["", "0", "00", "-1"],
+            ),
+            (
+                INTEGER,
+                vec!["0", "-1024", "+16"],
+                vec!["", "+", "1.5", "+-1"],
+            ),
+            (
+                UNSIGNED_DECIMAL,
+                vec!["0", "5000", "1234.56", ".123", "1."],
+                vec!["", ".", "-1", "1,5"],
+            ),
+            (
+                DECIMAL,
+                vec!["0", "-200", "5000", "1234.56", ".123", "-0.128", "+.5"],
+                vec!["", ".", "-", "1,5"],
+            ),
+            (
+                APERTURE_IDENTIFIER,
+                vec!["D10", "D010", "D999"],
+                vec!["D", "D1", "D01", "D00", "10"],
+            ),
+            (NAME, vec!["a", ".P", "$1", "_a.1"], vec!["", "1a", "a$"]),
+            (
+                USER_NAME,
+                vec!["a", "$1", "_a.1"],
+                vec!["", ".P", "1a", "a$"],
+            ),
+            (STRING, vec!["", "a, b"], vec!["a*", "a%"]),
+            (FIELD, vec!["", "a b"], vec!["a*", "a%", "a,b"]),
+        ] {
+            let regex = build_regex(format!("^(?:{token})$"));
+            for value in valid {
+                assert!(regex.is_match(value), "{} should match {:?}", token, value);
+            }
+            for value in invalid {
+                assert!(
+                    !regex.is_match(value),
+                    "{} shouldn't match {:?}",
+                    token,
+                    value
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod attr_args_tests {
     use super::*;
