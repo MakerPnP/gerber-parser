@@ -30,6 +30,10 @@ Possible log types:
   rejected with an "unknown type" error.
 - [fixed] Fixed panic when parsing `.P` object attributes without a reference descriptor and pin number, e.g. `%TO.P,U1*%`.
   They're now kept as user-defined attributes.
+- [fixed] Fixed panic when parsing `.GenerationSoftware` file attributes without a vendor and application, e.g.
+  `%TF.GenerationSoftware,X*%`. They're now kept as user-defined attributes.
+- [fixed] Fixed panic when coordinates use a format with more than 6 decimal places, or are too large. They're now reported
+  using `ContentError::CoordinateFormatMismatch`.
 
 ### v0.5.0 (2025-12-19)
 
