@@ -16,6 +16,8 @@ Possible log types:
 - [added] Support for the deprecated moiré macro primitive (gerber spec 8.2.6).
 - [added] Support for the deprecated vector line macro primitive, code 2. It's identical to code 20.
 - [added] Support for the deprecated lower left line macro primitive, code 22. It's converted to a center line, code 21.
+- [fixed] Apertures which use a macro with a single letter name, e.g. `%AMA*...*%` and `%ADD10A*%`, are no longer
+  rejected with an "unknown type" error.
 
 ### v0.5.0 (2025-12-19)
 

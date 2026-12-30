@@ -1607,6 +1607,19 @@ fn parse_aperture_block(line: &str) -> Result<Option<i32>, ContentError> {
         .transpose()
 }
 
+/// Circle, rectangle, obround and polygon.
+const STANDARD_APERTURE_NAMES: [&str; 4] = ["C", "R", "O", "P"];
+
+fn is_macro_defined(gerber_doc: &GerberDoc, macro_name: &str) -> bool {
+    gerber_doc.commands.iter().any(|command| {
+        matches!(
+            command,
+            Ok(Command::ExtendedCode(ExtendedCode::ApertureMacro(aperture_macro)))
+                if aperture_macro.name == macro_name
+        )
+    })
+}
+
 // parse a Gerber aperture definition e.g. '%ADD44R, 2.0X3.0*%')
 fn parse_aperture_defs(
     line: &str,
@@ -1650,7 +1663,11 @@ fn parse_aperture_defs(
 
     let aperture_args_str: Option<&str> = captures.get(CAPTURE_APERTURE_ARGS).map(|m| m.as_str());
 
-    let is_macro = aperture_name.len() > 1;
+    // The names of the standard apertures are all a single letter, but the name of a macro can be too.
+    // A macro must be defined before it's used, so any other single letter is an unknown aperture type.
+    let is_standard_aperture = STANDARD_APERTURE_NAMES.contains(&aperture_name);
+    let is_macro = !is_standard_aperture
+        && (aperture_name.len() > 1 || is_macro_defined(gerber_doc, aperture_name));
     if is_macro {
         let optional_params: Option<Vec<MacroDecimal>> = aperture_args_str
             .map(|line| {
@@ -1770,7 +1787,7 @@ fn parse_aperture_defs(
                 },
             }),
         )),
-        (aperture_name, _) if ["C", "R", "O", "P"].contains(&aperture_name) => {
+        (aperture_name, _) if is_standard_aperture => {
             // FUTURE this could be improved by also reporting the supported argument count range
             Err(ContentError::IncorrectDefinitionArgCount {
                 aperture_code: code,
