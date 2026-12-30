@@ -14,6 +14,8 @@ Possible log types:
 ### Unreleased
 
 - [added] Support for the deprecated moiré macro primitive (gerber spec 8.2.6).
+- [added] Support for the deprecated vector line macro primitive, code 2. It's identical to code 20.
+- [added] Support for the deprecated lower left line macro primitive, code 22. It's converted to a center line, code 21.
 
 ### v0.5.0 (2025-12-19)
 
