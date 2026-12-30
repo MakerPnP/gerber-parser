@@ -3081,6 +3081,96 @@ fn test_deprecated_line_macros_with_invalid_parameter_count() {
     }
 }
 
+#[test]
+fn test_single_letter_macro_names() {
+    // given
+    let reader = gerber_to_reader(
+        r#"
+    %FSLAX36Y36*%
+    %MOMM*%
+    %AMA*1,1,1.5,0,0*%
+    %AMc*1,1,$1,0,0*%
+    %AM_*1,1,$1,$2,0*%
+    %ADD10A*%
+    %ADD11c,2*%
+    %ADD12_,1.5X-3*%
+    %ADD13C,0.5*%
+    M02*
+    "#,
+    );
+
+    // when
+    let doc = parse(reader).unwrap();
+
+    // then
+    assert!(doc.errors().is_empty(), "errors: {:?}", doc.errors());
+
+    let value = MacroDecimal::Value;
+    assert_eq!(
+        doc.apertures,
+        HashMap::from([
+            (10, Aperture::Macro("A".to_string(), None)),
+            (11, Aperture::Macro("c".to_string(), Some(vec![value(2.0)]))),
+            (
+                12,
+                Aperture::Macro("_".to_string(), Some(vec![value(1.5), value(-3.0)]))
+            ),
+            (13, Aperture::Circle(Circle::new(0.5))),
+        ])
+    );
+}
+
+/// A macro has to be defined before the first aperture which uses it.
+#[test]
+fn test_undefined_single_letter_macro_names() {
+    // given
+    let reader = gerber_to_reader(
+        r#"
+    %FSLAX36Y36*%
+    %MOMM*%
+    %AMA*1,1,1.5,0,0*%
+    %ADD10a*%
+    %ADD11B*%
+    %AMB*1,1,1.5,0,0*%
+    M02*
+    "#,
+    );
+
+    // when
+    let doc = parse(reader).unwrap();
+
+    // then
+    assert!(doc.apertures.is_empty());
+
+    let unknown_types: Vec<_> = doc
+        .errors()
+        .into_iter()
+        .map(|error| match &error.error {
+            ContentError::UnknownApertureType { type_str } => type_str.as_str(),
+            error => panic!("unexpected error: {error}"),
+        })
+        .collect();
+    assert_eq!(unknown_types, vec!["a", "B"]);
+}
+
+/// The names of the standard apertures can't be used for macros.
+#[test]
+fn test_macro_does_not_replace_standard_aperture() {
+    // given
+    let reader =
+        gerber_to_reader("%FSLAX36Y36*%\n%MOMM*%\n%AMC*21,1,4,2,0,0,0*%\n%ADD10C,0.5*%\nM02*\n");
+
+    // when
+    let doc = parse(reader).unwrap();
+
+    // then
+    assert!(doc.errors().is_empty(), "errors: {:?}", doc.errors());
+    assert_eq!(
+        doc.apertures,
+        HashMap::from([(10, Aperture::Circle(Circle::new(0.5)))])
+    );
+}
+
 /// Diptrace 4.3 generates operation commands without a leading `0` on the `D0*` commands.
 #[test]
 fn test_standalone_d_commands() {
