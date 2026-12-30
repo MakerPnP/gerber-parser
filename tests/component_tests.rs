@@ -4869,3 +4869,59 @@ M02*";
     );
     assert!(doc.commands.iter().all(Result::is_ok));
 }
+
+/// A `G0` line too short for a third character, or with a multi-byte third character,
+/// is reported as an unknown command and must not panic.
+#[test]
+fn short_or_non_ascii_g0_line_does_not_panic() {
+    // given
+    logging_init();
+
+    for gerber in [
+        "%FSLAX23Y23*%\n%MOMM*%\nG0",
+        "%FSLAX23Y23*%\n%MOMM*%\nG0*\nM02*\n",
+        "%FSLAX23Y23*%\n%MOMM*%\nG0\nM02*\n",
+        "%FSLAX23Y23*%\n%MOMM*%\nG0\u{e9}*\nM02*\n",
+    ] {
+        // when
+        let doc = parse(gerber_to_reader(gerber)).unwrap();
+        dump_commands(&doc.commands);
+
+        // then
+        assert!(
+            matches!(
+                doc.commands[2].as_ref().unwrap_err().error,
+                ContentError::UnknownCommand {}
+            ),
+            "{gerber}"
+        );
+    }
+}
+
+/// A `.P` object attribute without the mandatory reference descriptor and pin number
+/// must not panic; it is kept as a user-defined attribute.
+#[test]
+fn pin_attribute_with_missing_values_does_not_panic() {
+    // given
+    logging_init();
+
+    for gerber in [
+        "%FSLAX23Y23*%\n%MOMM*%\n%TO.P*%\nM02*\n",
+        "%FSLAX23Y23*%\n%MOMM*%\n%TO.P,U1*%\nM02*\n",
+    ] {
+        // when
+        let doc = parse(gerber_to_reader(gerber)).unwrap();
+
+        // then
+        assert!(
+            doc.commands.iter().any(|c| matches!(
+                c,
+                Ok(Command::ExtendedCode(ExtendedCode::ObjectAttribute(
+                    ObjectAttribute::UserDefined { name, .. }
+                ))) if name == ".P"
+            )),
+            "{}",
+            gerber
+        );
+    }
+}

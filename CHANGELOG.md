@@ -28,6 +28,8 @@ Possible log types:
 - [fixed] A macro comment without a `*` at the end of the line no longer hides the macro primitive on the next line.
 - [fixed] Apertures which use a macro with a single letter name, e.g. `%AMA*...*%` and `%ADD10A*%`, are no longer
   rejected with an "unknown type" error.
+- [fixed] Fixed panic when parsing `.P` object attributes without a reference descriptor and pin number, e.g. `%TO.P,U1*%`.
+  They're now kept as user-defined attributes.
 
 ### v0.5.0 (2025-12-19)
 
