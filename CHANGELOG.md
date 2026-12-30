@@ -16,6 +16,16 @@ Possible log types:
 - [added] Support for the deprecated moiré macro primitive (gerber spec 8.2.6).
 - [added] Support for the deprecated vector line macro primitive, code 2. It's identical to code 20.
 - [added] Support for the deprecated lower left line macro primitive, code 22. It's converted to a center line, code 21.
+- [added] Support for deprecated single digit G-codes: `G1`, `G2` and `G3`.
+- [added] Unicode escapes (`\uXXXX` and `\UXXXXXXXX`) in strings and attribute fields are now decoded, invalid escapes are
+  reported using `ContentError::InvalidUnicodeEscape`.
+- [changed] Errors now contain the line, the offset in the line, and the command that couldn't be parsed.
+  This is a breaking change, `GerberParserErrorWithContext::line` is replaced by `context`, see `ErrorContext`, which is
+  also the type of the argument of `ContentError::to_with_context`.
+- [fixed] Commands are now separated by `*`, as per the gerber spec, instead of by newlines, so files with multiple commands
+  on a line, or everything on a single line, can be parsed.
+- [fixed] Errors in commands which are incomplete are no longer ignored.
+- [fixed] A macro comment without a `*` at the end of the line no longer hides the macro primitive on the next line.
 - [fixed] Apertures which use a macro with a single letter name, e.g. `%AMA*...*%` and `%ADD10A*%`, are no longer
   rejected with an "unknown type" error.
 
