@@ -1345,6 +1345,26 @@ fn test_load_scaling_zero() {
     ));
 }
 
+/// Errors for malformed `LS` commands must contain the `LS` regular expression, not another one.
+#[test]
+fn test_load_scaling_malformed() {
+    // given
+    let reader = gerber_to_reader("%LSfoo*%M02*");
+
+    // when
+    let doc = parse(reader).unwrap();
+    dump_commands(&doc.commands);
+
+    // then
+    let errors = doc.into_errors();
+    assert_eq!(errors.len(), 1);
+
+    assert!(matches!(
+        &errors[0].error,
+        ContentError::NoRegexMatch { regex } if regex.as_str().starts_with("%LS")
+    ));
+}
+
 /// Digits before the decimal point are optional (gerber spec 3.4), so `.5` is the same as `0.5`.
 #[test]
 fn decimals_without_leading_digits() {

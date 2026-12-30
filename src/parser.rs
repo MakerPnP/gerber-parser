@@ -956,7 +956,7 @@ fn parse_load_scaling(line: &str) -> Result<Command, ContentError> {
             Ok(ExtendedCode::LoadScaling(Scaling { scale }).into())
         }
         None => Err(ContentError::NoRegexMatch {
-            regex: RE_LOAD_MIRRORING.clone(),
+            regex: RE_LOAD_SCALING.clone(),
         }),
     }
 }
