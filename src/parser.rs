@@ -4,9 +4,9 @@ use crate::gerber_types::{
     Aperture, ApertureAttribute, ApertureFunction, ApertureMacro, CenterLinePrimitive, Circle,
     CirclePrimitive, Command, CoordinateFormat, DCode, ExtendedCode, FiducialScope, FileAttribute,
     FileFunction, FilePolarity, FunctionCode, GCode, InterpolationMode, MCode, MacroBoolean,
-    MacroContent, MacroDecimal, MacroInteger, Operation, OutlinePrimitive, Part, Polarity, Polygon,
-    PolygonPrimitive, QuadrantMode, Rectangular, SmdPadType, StepAndRepeat, Unit,
-    VectorLinePrimitive,
+    MacroContent, MacroDecimal, MacroInteger, MoirePrimitive, Operation, OutlinePrimitive, Part,
+    Polarity, Polygon, PolygonPrimitive, QuadrantMode, Rectangular, SmdPadType, StepAndRepeat,
+    Unit, VectorLinePrimitive,
 };
 use crate::util::{partial_coordinates_from_gerber, partial_coordinates_offset_from_gerber};
 use crate::ParseError;
@@ -1108,6 +1108,69 @@ fn parse_aperture_macro_definition<T: Read>(
                     };
 
                     content.push(MacroContent::Polygon(polygon_primitive));
+                }
+                Ok(6) => {
+                    // Moiré primitive, deprecated since 2021, see gerber spec 2024.05, section 8.2.6
+
+                    let param_count_excluding_code = params.len() - 1;
+
+                    if param_count_excluding_code != 9 {
+                        // center x + center y + diameter + ring thickness + gap + max rings
+                        // + cross-hair thickness + cross-hair length + rotation
+                        return Err(ContentError::InvalidMacroDefinition(
+                            "Expected 9 parameters for moiré".to_string(),
+                        ));
+                    }
+
+                    // reverse the params, so we can pop them one at a time.
+                    params.reverse();
+                    let _primitive_code = params.pop();
+
+                    let center_x_str = params.pop().unwrap().trim().to_string();
+                    let center_x = parse_macro_decimal(&center_x_str)?;
+
+                    let center_y_str = params.pop().unwrap().trim().to_string();
+                    let center_y = parse_macro_decimal(&center_y_str)?;
+
+                    let diameter_str = params.pop().unwrap().trim().to_string();
+                    let diameter = parse_macro_decimal(&diameter_str)?;
+
+                    let ring_thickness_str = params.pop().unwrap().trim().to_string();
+                    let ring_thickness = parse_macro_decimal(&ring_thickness_str)?;
+
+                    let gap_str = params.pop().unwrap().trim().to_string();
+                    let gap = parse_macro_decimal(&gap_str)?;
+
+                    let max_rings_str = params.pop().unwrap().trim().to_string();
+                    // Note: `gerber-types` doesn't support variables or expressions for this parameter
+                    let max_rings = max_rings_str.parse::<u32>().map_err(|_| {
+                        ContentError::InvalidMacroDefinition(format!(
+                            "Invalid number of rings for moiré, expected an integer: '{}'",
+                            max_rings_str
+                        ))
+                    })?;
+
+                    let cross_hair_thickness_str = params.pop().unwrap().trim().to_string();
+                    let cross_hair_thickness = parse_macro_decimal(&cross_hair_thickness_str)?;
+
+                    let cross_hair_length_str = params.pop().unwrap().trim().to_string();
+                    let cross_hair_length = parse_macro_decimal(&cross_hair_length_str)?;
+
+                    let angle_str = params.pop().unwrap().trim().to_string();
+                    let angle = parse_macro_decimal(&angle_str)?;
+
+                    let moire_primitive = MoirePrimitive {
+                        center: (center_x, center_y),
+                        diameter,
+                        ring_thickness,
+                        gap,
+                        max_rings,
+                        cross_hair_thickness,
+                        cross_hair_length,
+                        angle,
+                    };
+
+                    content.push(MacroContent::Moire(moire_primitive));
                 }
                 Ok(7) => {
                     // Thermal primitive

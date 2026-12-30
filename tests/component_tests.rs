@@ -8,10 +8,10 @@ use gerber_types::{
     FileFunction, FilePolarity, FunctionCode, GCode, GenerationSoftware, GerberDate, GerberError,
     IPC4761ViaProtection, Ident, ImageMirroring, ImageOffset, ImagePolarity, ImageRotation,
     ImageScaling, InterpolationMode, MCode, MacroBoolean, MacroContent, MacroDecimal, MacroInteger,
-    Mirroring, Net, NonPlatedDrill, ObjectAttribute, Operation, OutlinePrimitive, Part, Pin,
-    PlatedDrill, Polarity, Polygon, PolygonPrimitive, Position, Profile, QuadrantMode, Rectangular,
-    Rotation, Scaling, SmdPadType, StandardComment, StepAndRepeat, ThermalPrimitive, Unit, Uuid,
-    VariableDefinition, VectorLinePrimitive, ZeroOmission,
+    Mirroring, MoirePrimitive, Net, NonPlatedDrill, ObjectAttribute, Operation, OutlinePrimitive,
+    Part, Pin, PlatedDrill, Polarity, Polygon, PolygonPrimitive, Position, Profile, QuadrantMode,
+    Rectangular, Rotation, Scaling, SmdPadType, StandardComment, StepAndRepeat, ThermalPrimitive,
+    Unit, Uuid, VariableDefinition, VectorLinePrimitive, ZeroOmission,
 };
 use std::collections::HashMap;
 use strum::VariantArray;
@@ -2622,6 +2622,133 @@ fn test_thermal_macro_and_aperture_definition() {
             ))),
         ]
     );
+}
+
+// See gerber spec 2024.05, section 8.2.6
+#[test]
+fn test_moire_macro_and_aperture_definition() {
+    // given
+    let reader = gerber_to_reader(
+        r#"
+    %FSLAX36Y36*%
+    %MOMM*%
+    %AMMOIRE*
+    6,0,0.5,5,0.5,0.25,2,0.1,6,45*%
+    %ADD19MOIRE*%
+    M02*
+    "#,
+    );
+
+    let expected_macro: ApertureMacro = ApertureMacro {
+        name: "MOIRE".to_string(),
+        content: vec![MacroContent::Moire(MoirePrimitive {
+            center: (MacroDecimal::Value(0.0), MacroDecimal::Value(0.5)),
+            diameter: MacroDecimal::Value(5.0),
+            ring_thickness: MacroDecimal::Value(0.5),
+            gap: MacroDecimal::Value(0.25),
+            max_rings: 2,
+            cross_hair_thickness: MacroDecimal::Value(0.1),
+            cross_hair_length: MacroDecimal::Value(6.0),
+            angle: MacroDecimal::Value(45.0),
+        })],
+    };
+
+    // when
+    parse_and_filter!(reader, commands, filtered_commands, |cmd| matches!(
+        cmd,
+        Ok(Command::ExtendedCode(ExtendedCode::ApertureMacro(_)))
+            | Ok(Command::ExtendedCode(ExtendedCode::ApertureDefinition(_)))
+    ));
+
+    // then
+    assert_eq_commands!(
+        filtered_commands,
+        vec![
+            Ok(Command::ExtendedCode(ExtendedCode::ApertureMacro(
+                expected_macro
+            ))),
+            Ok(Command::ExtendedCode(ExtendedCode::ApertureDefinition(
+                ApertureDefinition::new(19, Aperture::Macro("MOIRE".to_string(), None))
+            ))),
+        ]
+    );
+}
+
+/// The number of rings is the only parameter that can't be a variable or an expression.
+#[test]
+fn test_moire_macro_with_variables() {
+    // given
+    let reader = gerber_to_reader(
+        r#"
+    %FSLAX36Y36*%
+    %MOMM*%
+    %AMMOIRE*
+    6,$1,$2,$3,$4,$4x2,3,$5,$6,$7*%
+    M02*
+    "#,
+    );
+
+    let expected_macro: ApertureMacro = ApertureMacro {
+        name: "MOIRE".to_string(),
+        content: vec![MacroContent::Moire(MoirePrimitive {
+            center: (MacroDecimal::Variable(1), MacroDecimal::Variable(2)),
+            diameter: MacroDecimal::Variable(3),
+            ring_thickness: MacroDecimal::Variable(4),
+            gap: MacroDecimal::Expression("$4x2".to_string()),
+            max_rings: 3,
+            cross_hair_thickness: MacroDecimal::Variable(5),
+            cross_hair_length: MacroDecimal::Variable(6),
+            angle: MacroDecimal::Variable(7),
+        })],
+    };
+
+    // when
+    parse_and_filter!(reader, commands, filtered_commands, |cmd| matches!(
+        cmd,
+        Ok(Command::ExtendedCode(ExtendedCode::ApertureMacro(_)))
+    ));
+
+    // then
+    assert_eq_commands!(
+        filtered_commands,
+        vec![Ok(Command::ExtendedCode(ExtendedCode::ApertureMacro(
+            expected_macro
+        )))]
+    );
+}
+
+#[test]
+fn test_moire_macro_with_invalid_parameters() {
+    let parameter_count_error = "Expected 9 parameters for moiré";
+    let ring_count_error =
+        |value: &str| format!("Invalid number of rings for moiré, expected an integer: '{value}'");
+
+    for (parameters, expected_cause) in [
+        // the rotation is missing
+        ("0,0,5,0.5,0.5,2,0.1,6", parameter_count_error.to_string()),
+        (
+            "0,0,5,0.5,0.5,2,0.1,6,0,0",
+            parameter_count_error.to_string(),
+        ),
+        ("0,0,5,0.5,0.5,2.5,0.1,6,0", ring_count_error("2.5")),
+        ("0,0,5,0.5,0.5,-1,0.1,6,0", ring_count_error("-1")),
+        ("0,0,5,0.5,0.5,$1,0.1,6,0", ring_count_error("$1")),
+    ] {
+        // given
+        let source = format!("%FSLAX36Y36*%\n%MOMM*%\n%AMMOIRE*\n6,{parameters}*%\nM02*\n");
+
+        // when
+        let doc = parse(gerber_to_reader(&source)).unwrap();
+
+        // then
+        let errors = doc.into_errors();
+        assert_eq!(errors.len(), 1, "parameters: {parameters}");
+        assert!(
+            matches!(&errors[0].error, ContentError::InvalidMacroDefinition(cause) if *cause == expected_cause),
+            "parameters: {parameters}, error: {}, expected: {expected_cause}",
+            errors[0].error
+        );
+    }
 }
 
 /// Diptrace 4.3 generates operation commands without a leading `0` on the `D0*` commands.

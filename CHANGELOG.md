@@ -11,6 +11,10 @@ Possible log types:
 - `[fixed]` for any bug fixes.
 - `[security]` to invite users to upgrade in case of vulnerabilities.
 
+### Unreleased
+
+- [added] Support for the deprecated moiré macro primitive (gerber spec 8.2.6).
+
 ### v0.5.0 (2025-12-19)
 
 - [added] Support negative I/J offsets in step-and-repeat.
