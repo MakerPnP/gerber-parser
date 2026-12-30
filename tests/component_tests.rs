@@ -1,8 +1,8 @@
 use gerber_parser::{parse, ContentError, GerberParserErrorWithContext};
 use gerber_types::{
     Aperture, ApertureAttribute, ApertureBlock, ApertureDefinition, ApertureFunction,
-    ApertureMacro, AxisSelect, Circle, CirclePrimitive, Command, CommentContent,
-    ComponentCharacteristics, ComponentDrill, ComponentMounting, ComponentOutline,
+    ApertureMacro, AxisSelect, CenterLinePrimitive, Circle, CirclePrimitive, Command,
+    CommentContent, ComponentCharacteristics, ComponentDrill, ComponentMounting, ComponentOutline,
     CoordinateFormat, CoordinateMode, CoordinateOffset, Coordinates, CopperType, DCode,
     DrillFunction, DrillRouteType, ExtendedCode, ExtendedPosition, FiducialScope, FileAttribute,
     FileFunction, FilePolarity, FunctionCode, GCode, GenerationSoftware, GerberDate, GerberError,
@@ -2746,6 +2746,136 @@ fn test_moire_macro_with_invalid_parameters() {
         assert!(
             matches!(&errors[0].error, ContentError::InvalidMacroDefinition(cause) if *cause == expected_cause),
             "parameters: {parameters}, error: {}, expected: {expected_cause}",
+            errors[0].error
+        );
+    }
+}
+
+/// Parses a macro which only contains the given primitives.
+fn parse_macro_content(primitives: &str) -> Vec<MacroContent> {
+    let source = format!("%FSLAX36Y36*%\n%MOMM*%\n%AMTEST*\n{primitives}*%\nM02*\n");
+    let doc = parse(gerber_to_reader(&source)).unwrap();
+
+    let mut macros = doc.into_commands().into_iter().filter_map(|cmd| match cmd {
+        Command::ExtendedCode(ExtendedCode::ApertureMacro(aperture_macro)) => Some(aperture_macro),
+        _ => None,
+    });
+
+    let content = macros.next().expect("a macro").content;
+    assert!(macros.next().is_none());
+    content
+}
+
+/// Code 2 is deprecated, and identical to code 20.
+#[test]
+fn test_deprecated_vector_line_macro() {
+    for parameters in [
+        "1,0.9,0,0.45,12,0.45,0",
+        "$1,$2,-1,$3,$4+1,5,45",
+        "1,1,2,3,4,5",
+    ] {
+        // when
+        let content = parse_macro_content(&format!("2,{parameters}"));
+
+        // then
+        assert!(
+            matches!(content[..], [MacroContent::VectorLine(_)]),
+            "parameters: {parameters}"
+        );
+        assert_eq!(
+            content,
+            parse_macro_content(&format!("20,{parameters}")),
+            "parameters: {parameters}"
+        );
+    }
+}
+
+/// Code 22 is deprecated, it's converted to a center line.
+#[test]
+fn test_lower_left_line_macro() {
+    let value = MacroDecimal::Value;
+    let variable = MacroDecimal::Variable;
+    let expression = |expression: &str| MacroDecimal::Expression(expression.to_string());
+
+    for (parameters, dimensions, center, angle) in [
+        // the example from the gerber spec
+        (
+            "1,6.8,1.2,0,0,0",
+            (value(6.8), value(1.2)),
+            (value(3.4), value(0.6)),
+            value(0.0),
+        ),
+        (
+            "1,4,2,-3,-0.5,30",
+            (value(4.0), value(2.0)),
+            (value(-1.0), value(0.5)),
+            value(30.0),
+        ),
+        // the rotation is optional, as it is for center lines
+        (
+            "1,4,2,1,1",
+            (value(4.0), value(2.0)),
+            (value(3.0), value(2.0)),
+            value(0.0),
+        ),
+        (
+            "1,$1,$2,$3,$4,$5",
+            (variable(1), variable(2)),
+            (expression("$3+$1/2"), expression("$4+$2/2")),
+            variable(5),
+        ),
+        // negative values and expressions need brackets
+        (
+            "1,$1-$2,4,-1.5,0-$1,0",
+            (expression("$1-$2"), value(4.0)),
+            (expression("(-1.5)+($1-$2)/2"), expression("(0-$1)+4/2")),
+            value(0.0),
+        ),
+    ] {
+        // when
+        let content = parse_macro_content(&format!("22,{parameters}"));
+
+        // then
+        assert_eq!(
+            content,
+            vec![MacroContent::CenterLine(CenterLinePrimitive {
+                exposure: MacroBoolean::Value(true),
+                dimensions,
+                center,
+                angle,
+            })],
+            "parameters: {parameters}"
+        );
+    }
+}
+
+#[test]
+fn test_deprecated_line_macros_with_invalid_parameter_count() {
+    for (primitive, expected_cause) in [
+        ("2,1,1,2,3,4", "Expected 6-7 parameters for vector-line"),
+        (
+            "2,1,1,2,3,4,5,0,0",
+            "Expected 6-7 parameters for vector-line",
+        ),
+        ("22,1,4,2,1", "Expected 5-6 parameters for lower-left-line"),
+        (
+            "22,1,4,2,1,1,0,0",
+            "Expected 5-6 parameters for lower-left-line",
+        ),
+        ("21,1,4,2,1", "Expected 5-6 parameters for center-line"),
+    ] {
+        // given
+        let source = format!("%FSLAX36Y36*%\n%MOMM*%\n%AMTEST*\n{primitive}*%\nM02*\n");
+
+        // when
+        let doc = parse(gerber_to_reader(&source)).unwrap();
+
+        // then
+        let errors = doc.into_errors();
+        assert_eq!(errors.len(), 1, "primitive: {primitive}");
+        assert!(
+            matches!(&errors[0].error, ContentError::InvalidMacroDefinition(cause) if cause == expected_cause),
+            "primitive: {primitive}, error: {}, expected: {expected_cause}",
             errors[0].error
         );
     }

@@ -1217,8 +1217,10 @@ fn parse_aperture_macro_definition<T: Read>(
                     content.push(MacroContent::Thermal(thermal_primitive));
                 }
 
-                Ok(20) => {
+                Ok(2 | 20) => {
                     // Vector-line primitive
+                    //
+                    // Code 2 was deprecated in 2015, it's identical to code 20.
                     let param_count_excluding_code = params.len() - 1;
 
                     if !(6..=7).contains(&param_count_excluding_code) {
@@ -1266,15 +1268,25 @@ fn parse_aperture_macro_definition<T: Read>(
                     };
                     content.push(MacroContent::VectorLine(vector_line));
                 }
-                Ok(21) => {
-                    // Center-line primitive
+                Ok(code @ (21 | 22)) => {
+                    // Center-line primitive, and lower-left-line primitive
+                    //
+                    // Code 22 was deprecated in 2015. It's the same rectangle as code 21, but positioned by its
+                    // lower left corner instead of its center, so it's converted to a center-line.
+                    // Both are rotated around the origin of the macro, so the conversion doesn't affect the rotation.
+                    let is_lower_left_line = code == 22;
                     let param_count_excluding_code = params.len() - 1;
 
                     if !(5..=6).contains(&param_count_excluding_code) {
-                        // exposure + width + height + center x + center y [ + rotation]
-                        return Err(ContentError::InvalidMacroDefinition(
-                            "Expected 5-6 parameters for center-line".to_string(),
-                        ));
+                        // exposure + width + height + x + y [ + rotation]
+                        let name = if is_lower_left_line {
+                            "lower-left-line"
+                        } else {
+                            "center-line"
+                        };
+                        return Err(ContentError::InvalidMacroDefinition(format!(
+                            "Expected 5-6 parameters for {name}"
+                        )));
                     }
 
                     // reverse the params, so we can pop them one at a time.
@@ -1290,11 +1302,11 @@ fn parse_aperture_macro_definition<T: Read>(
                     let height_str = params.pop().unwrap().trim().to_string();
                     let height = parse_macro_decimal(&height_str)?;
 
-                    let center_x_str = params.pop().unwrap().trim().to_string();
-                    let center_x = parse_macro_decimal(&center_x_str)?;
+                    let x_str = params.pop().unwrap().trim().to_string();
+                    let x = parse_macro_decimal(&x_str)?;
 
-                    let center_y_str = params.pop().unwrap().trim().to_string();
-                    let center_y = parse_macro_decimal(&center_y_str)?;
+                    let y_str = params.pop().unwrap().trim().to_string();
+                    let y = parse_macro_decimal(&y_str)?;
 
                     // Parse rotation angle from the last parameter
                     let angle = params
@@ -1303,10 +1315,19 @@ fn parse_aperture_macro_definition<T: Read>(
                         .transpose()?
                         .unwrap_or(MacroDecimal::Value(0.0));
 
+                    let center = if is_lower_left_line {
+                        (
+                            macro_decimal_midpoint(&x, &width),
+                            macro_decimal_midpoint(&y, &height),
+                        )
+                    } else {
+                        (x, y)
+                    };
+
                     let center_line = CenterLinePrimitive {
                         exposure,
                         dimensions: (width, height),
-                        center: (center_x, center_y),
+                        center,
                         angle,
                     };
                     content.push(MacroContent::CenterLine(center_line));
@@ -2472,6 +2493,27 @@ fn parse_macro_decimal(value: &str) -> Result<MacroDecimal, ContentError> {
     } else {
         // it has to match one of the named captures.
         unreachable!()
+    }
+}
+
+/// Returns `start + size / 2`.
+///
+/// The values of variables aren't known until the macro is used, if there are any then the result is an expression.
+fn macro_decimal_midpoint(start: &MacroDecimal, size: &MacroDecimal) -> MacroDecimal {
+    fn operand(value: &MacroDecimal) -> String {
+        match value {
+            MacroDecimal::Value(value) if *value >= 0.0 => value.to_string(),
+            MacroDecimal::Value(value) => format!("({value})"),
+            MacroDecimal::Variable(number) => format!("${number}"),
+            MacroDecimal::Expression(expression) => format!("({expression})"),
+        }
+    }
+
+    match (start, size) {
+        (MacroDecimal::Value(start), MacroDecimal::Value(size)) => {
+            MacroDecimal::Value(start + size / 2.0)
+        }
+        _ => MacroDecimal::Expression(format!("{}+{}/2", operand(start), operand(size))),
     }
 }
 
